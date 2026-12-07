@@ -304,14 +304,16 @@ class RunQueueScheduler(object):
             limit = cgroup_memory_limit()
             if limit:
                 self.memory_current_file, self.memory_limit = limit
+                self.memory_stat_file = os.path.join(os.path.dirname(self.memory_current_file), "memory.stat")
+                self.memory_stat_fallback_logged = False
                 self.check_memory_usage = True
             else:
                 bb.note("No memory cgroup limit applies to this build. Continuing without monitoring memory usage")
 
     def exceeds_max_memory_usage(self):
         """
-        If BB_MAX_MEMORY_USAGE is set, return True while the memory cgroup this
-        build runs in is using more than that percentage of its limit.
+        If BB_MAX_MEMORY_USAGE is set, return True while the memory cgroup's
+        working set is at or above that percentage of its limit.
         """
         if not self.check_memory_usage:
             return False
@@ -320,12 +322,36 @@ class RunQueueScheduler(object):
                 current = int(f.read().strip())
         except (OSError, ValueError):
             return False
+
+        working_set = current
+        try:
+            stats = dict.fromkeys(("inactive_file", "file_dirty", "file_writeback"), 0)
+            with open(self.memory_stat_file) as f:
+                for line in f:
+                    key, _, value = line.partition(" ")
+                    if key in stats:
+                        stats[key] = int(value)
+                        if stats[key] < 0:
+                            raise ValueError("negative memory.stat value")
+            # Dirty and writeback pages can also be on the active list.
+            reclaimable = max(0, stats["inactive_file"] - stats["file_dirty"] - stats["file_writeback"])
+            working_set = max(0, current - reclaimable)
+        except (OSError, ValueError):
+            if not self.memory_stat_fallback_logged:
+                bb.note("Could not read memory statistics from %s. Using memory.current for memory usage limiting" % self.memory_stat_file)
+                self.memory_stat_fallback_logged = True
+
         usage = current * 100.0 / self.memory_limit
-        limit = usage > self.rq.max_memory_usage
+        working_set_percent = working_set * 100.0 / self.memory_limit
+        limit = working_set_percent >= self.rq.max_memory_usage
         if limit != self.memory_usage_limit:
             # A NOTE, not verbose: this is the event an operator looks for when a
             # build that used to OOM now merely slows down.
-            bb.note("Memory usage limiting set to %s as cgroup usage: %.1f%% of %d MiB (max %s%%) - using %s/%s bitbake threads" % (limit, usage, self.memory_limit // (1024 * 1024), self.rq.max_memory_usage, len(self.rq.runq_running.difference(self.rq.runq_complete)), self.rq.number_tasks))
+            bb.note("Memory usage limiting set to %s as working set: %.1f%% (usage %.1f%%) of %d MiB "
+                    "(max %s%%) - using %s/%s bitbake threads" %
+                    (limit, working_set_percent, usage, self.memory_limit // (1024 * 1024),
+                     self.rq.max_memory_usage, len(self.rq.runq_running.difference(self.rq.runq_complete)),
+                     self.rq.number_tasks))
         self.memory_usage_limit = limit
         return limit
 

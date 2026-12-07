@@ -543,23 +543,29 @@ overview of their function and contents.
       variable in a configuration file.
 
    :term:`BB_MAX_MEMORY_USAGE`
-      Specifies the percentage of the memory cgroup limit above which
-      BitBake's scheduler will not start new tasks (providing there is at
-      least one active task). If no value is set, or no finite memory limit
-      applies to the build, memory usage is not monitored when starting
-      tasks.
+      Specifies the working set percentage of the memory cgroup limit at
+      which BitBake's scheduler pauses new task starts
+      (providing there is at least one active task). If no value is set, or
+      no finite memory limit applies to the build, memory usage is not
+      monitored when starting tasks.
 
       This complements :term:`BB_PRESSURE_MAX_MEMORY` for builds confined by
       a cgroup v2 memory limit, such as a container or a systemd slice.
       Anonymous memory from compilers cannot be reclaimed and such a build
       typically has no swap, so it reports little or no memory pressure
       right up to the point where the kernel OOM-kills it. Gating new tasks
-      on the cgroup's usage instead lets the running tasks finish and the
-      usage fall back, at the cost of a slower build while several
-      memory-hungry compiles coincide.
+      on the cgroup's working set lets running tasks finish and release
+      memory, at the cost of a slower build while several memory-hungry
+      compiles coincide.
 
       The limit is read from the nearest ``memory.max`` in the process's
-      cgroup ancestry and the usage from the matching ``memory.current``.
+      cgroup ancestry. The working set is the matching ``memory.current``
+      minus the reclaimable share of the file cache, with a minimum of zero.
+      The reclaimable share is ``inactive_file`` minus ``file_dirty`` and
+      ``file_writeback`` from the same cgroup's ``memory.stat``, also with a
+      minimum of zero. Missing counters count as zero. If BitBake cannot
+      read the memory statistics, it logs a note once and uses
+      ``memory.current`` alone.
       A value in ``conf/local.conf`` could be::
 
          BB_MAX_MEMORY_USAGE = "75"
